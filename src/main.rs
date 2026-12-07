@@ -50,11 +50,16 @@ fn main() -> Result<()> {
 
     match cli.command {
         Command::Index => {
-            let stats = index::rebuild(&vault)?;
+            let stats = index::refresh(&vault)?;
             writeln!(
                 output,
                 "Indexed {} notes, {} paragraphs, and {} wikilinks ({} resolved).",
                 stats.notes, stats.paragraphs, stats.links, stats.resolved_links
+            )?;
+            writeln!(
+                output,
+                "Refreshed {} notes and removed {}.",
+                stats.refreshed, stats.removed
             )?;
         }
         Command::Search { query, json, limit } => {

@@ -1,37 +1,61 @@
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 
 use crate::markdown;
-use crate::vault::{NotePaths, Resolution, Vault, split_target};
+use crate::vault::{NotePaths, Resolution, Vault, note_key, split_target};
 
 const APPLICATION_ID: i32 = 0x4f4e434c;
-const SCHEMA_VERSION: i32 = 1;
+const SCHEMA_VERSION: i32 = 2;
 const SCHEMA: &str = "
-    CREATE TABLE vault (identity TEXT NOT NULL);
-    CREATE TABLE notes (path TEXT PRIMARY KEY);
-    CREATE VIRTUAL TABLE paragraphs USING fts5(
-        excerpt, path UNINDEXED, headings UNINDEXED, start_line UNINDEXED, end_line UNINDEXED
+    CREATE TABLE notes (path TEXT PRIMARY KEY, fingerprint BLOB NOT NULL);
+    CREATE TABLE passages (
+        id INTEGER PRIMARY KEY,
+        excerpt TEXT NOT NULL,
+        path TEXT NOT NULL REFERENCES notes(path) ON DELETE CASCADE,
+        headings TEXT NOT NULL,
+        start_line INTEGER NOT NULL,
+        end_line INTEGER NOT NULL
     );
+    CREATE INDEX passages_path ON passages(path);
+    CREATE VIRTUAL TABLE paragraphs USING fts5(
+        excerpt, path UNINDEXED, headings UNINDEXED, start_line UNINDEXED, end_line UNINDEXED,
+        content='passages', content_rowid='id'
+    );
+    CREATE TRIGGER passages_insert AFTER INSERT ON passages BEGIN
+        INSERT INTO paragraphs(rowid, excerpt, path, headings, start_line, end_line)
+        VALUES (new.id, new.excerpt, new.path, new.headings, new.start_line, new.end_line);
+    END;
+    CREATE TRIGGER passages_delete AFTER DELETE ON passages BEGIN
+        INSERT INTO paragraphs(paragraphs, rowid, excerpt, path, headings, start_line, end_line)
+        VALUES ('delete', old.id, old.excerpt, old.path, old.headings, old.start_line, old.end_line);
+    END;
     CREATE TABLE links (
-        source_path TEXT NOT NULL,
+        source_path TEXT NOT NULL REFERENCES notes(path) ON DELETE CASCADE,
         line INTEGER NOT NULL,
         raw TEXT NOT NULL,
+        target_name TEXT NOT NULL,
+        target_key TEXT,
         target_path TEXT,
         fragment TEXT
     );
+    CREATE INDEX outgoing_links ON links(source_path);
     CREATE INDEX backlinks ON links(target_path, fragment);
+    CREATE INDEX link_lookup ON links(target_key);
 ";
 
-#[derive(Default)]
 pub struct Stats {
     pub notes: usize,
-    pub paragraphs: usize,
-    pub links: usize,
-    pub resolved_links: usize,
+    pub paragraphs: i64,
+    pub links: i64,
+    pub resolved_links: i64,
+    pub refreshed: usize,
+    pub removed: usize,
 }
 
 #[derive(Serialize)]
@@ -52,45 +76,76 @@ pub struct Backlink {
     pub fragment: Option<String>,
 }
 
-pub fn rebuild(vault: &Vault) -> Result<Stats> {
+pub fn refresh(vault: &Vault) -> Result<Stats> {
     if let Some(parent) = vault.database.parent() {
         fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
     }
     let mut connection = Connection::open(&vault.database)
         .with_context(|| format!("opening {}", vault.database.display()))?;
     connection.busy_timeout(Duration::from_secs(10))?;
+    connection.pragma_update(None, "foreign_keys", true)?;
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
-    if application_id(&transaction)? == 0 {
-        let tables: i64 =
-            transaction.query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get(0))?;
-        ensure!(tables == 0, "database already contains unrelated data");
-        transaction.execute_batch(SCHEMA)?;
-        transaction.pragma_update(None, "application_id", APPLICATION_ID)?;
-        transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-        transaction.execute("INSERT INTO vault VALUES (?)", [&vault.identity])?;
-    }
-    check_database(&transaction, vault)?;
-
+    initialize(&transaction, vault)?;
+    let fingerprints = {
+        let mut statement = transaction.prepare("SELECT path, fingerprint FROM notes")?;
+        statement
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
+            })?
+            .collect::<rusqlite::Result<HashMap<_, _>>>()?
+    };
     let paths = vault.note_paths()?;
     let resolver = NotePaths::new(paths.iter().map(String::as_str));
-    transaction.execute_batch("DELETE FROM links; DELETE FROM paragraphs; DELETE FROM notes;")?;
-    let mut stats = Stats {
-        notes: paths.len(),
-        ..Stats::default()
-    };
+    let removed: Vec<_> = fingerprints
+        .keys()
+        .filter(|path| paths.binary_search(path).is_err())
+        .collect();
+    let mut refreshed = 0;
 
     {
-        let mut insert_note = transaction.prepare("INSERT INTO notes VALUES (?)")?;
-        let mut insert_paragraph =
-            transaction.prepare("INSERT INTO paragraphs VALUES (?, ?, ?, ?, ?)")?;
-        let mut insert_link = transaction.prepare("INSERT INTO links VALUES (?, ?, ?, ?, ?)")?;
+        let mut delete_note = transaction.prepare("DELETE FROM notes WHERE path = ?")?;
+        let mut insert_note = transaction.prepare("INSERT INTO notes VALUES (?, ?)")?;
+        let mut insert_paragraph = transaction.prepare(
+            "INSERT INTO passages (excerpt, path, headings, start_line, end_line)
+             VALUES (?, ?, ?, ?, ?)",
+        )?;
+        let mut insert_link =
+            transaction.prepare("INSERT INTO links VALUES (?, ?, ?, ?, ?, ?, ?)")?;
+
+        for path in &removed {
+            delete_note.execute([path])?;
+        }
+
+        if removed.len() < fingerprints.len() {
+            let changed_keys = removed
+                .iter()
+                .map(|path| note_key(path))
+                .chain(
+                    paths
+                        .iter()
+                        .filter(|path| !fingerprints.contains_key(*path))
+                        .map(|path| note_key(path)),
+                )
+                .collect();
+            recheck_links(&transaction, &resolver, changed_keys)?;
+        }
 
         for path in &paths {
-            let source = fs::read_to_string(vault.root.join(path))
-                .with_context(|| format!("reading note {path}"))?;
-            let parsed = markdown::parse(&source);
-            insert_note.execute([path])?;
+            let source =
+                fs::read(vault.root.join(path)).with_context(|| format!("reading note {path}"))?;
+            let fingerprint = Sha256::digest(&source);
+            if let Some(previous) = fingerprints.get(path) {
+                if previous.as_slice() == fingerprint.as_slice() {
+                    continue;
+                }
+                delete_note.execute([path])?;
+            }
+
+            let source = std::str::from_utf8(&source)
+                .with_context(|| format!("reading note {path} as UTF-8"))?;
+            let parsed = markdown::parse(source);
+            insert_note.execute(params![path, fingerprint.as_slice()])?;
             for paragraph in parsed.paragraphs {
                 insert_paragraph.execute(params![
                     paragraph.excerpt,
@@ -99,29 +154,95 @@ pub fn rebuild(vault: &Vault) -> Result<Stats> {
                     i64::try_from(paragraph.start_line)?,
                     i64::try_from(paragraph.end_line)?,
                 ])?;
-                stats.paragraphs += 1;
             }
             for link in parsed.links {
                 let (name, fragment) = split_target(&link.target);
-                let target = match resolver.resolve(name, Some(path)) {
-                    Resolution::Found(path) => Some(path),
-                    Resolution::Missing | Resolution::Ambiguous => None,
-                };
                 insert_link.execute(params![
                     path,
                     i64::try_from(link.line)?,
                     link.raw,
-                    target,
+                    name,
+                    NotePaths::lookup_key(name, path),
+                    resolve_link(&resolver, name, path),
                     fragment
                 ])?;
-                stats.links += 1;
-                stats.resolved_links += usize::from(target.is_some());
             }
+            refreshed += 1;
         }
     }
 
+    let paragraphs =
+        transaction.query_row("SELECT count(*) FROM passages", [], |row| row.get(0))?;
+    let (links, resolved_links) = transaction.query_row(
+        "SELECT count(*), count(target_path) FROM links",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
     transaction.commit()?;
-    Ok(stats)
+    Ok(Stats {
+        notes: paths.len(),
+        paragraphs,
+        links,
+        resolved_links,
+        refreshed,
+        removed: removed.len(),
+    })
+}
+
+fn initialize(db: &Connection, vault: &Vault) -> Result<()> {
+    if application_id(db)? == 0 {
+        let tables: i64 =
+            db.query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get(0))?;
+        ensure!(tables == 0, "database already contains unrelated data");
+        db.execute_batch("CREATE TABLE vault (identity TEXT NOT NULL)")?;
+        db.execute("INSERT INTO vault VALUES (?)", [&vault.identity])?;
+        db.pragma_update(None, "application_id", APPLICATION_ID)?;
+    } else {
+        if check_database(db, vault)? == SCHEMA_VERSION {
+            return Ok(());
+        }
+        // Version 1 did not retain note fingerprints or lookup keys. Populate them from the vault.
+        db.execute_batch("DROP TABLE links; DROP TABLE paragraphs; DROP TABLE notes;")?;
+    }
+    db.execute_batch(SCHEMA)?;
+    db.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    Ok(())
+}
+
+fn resolve_link<'a>(resolver: &NotePaths<'a>, name: &str, source: &str) -> Option<&'a str> {
+    match resolver.resolve(name, Some(source)) {
+        Resolution::Found(path) => Some(path),
+        Resolution::Missing | Resolution::Ambiguous => None,
+    }
+}
+
+fn recheck_links(
+    db: &Connection,
+    resolver: &NotePaths<'_>,
+    changed_keys: HashSet<String>,
+) -> Result<()> {
+    let mut select = db.prepare(
+        "SELECT rowid, source_path, target_name, target_path FROM links WHERE target_key = ?",
+    )?;
+    let mut update = db.prepare("UPDATE links SET target_path = ? WHERE rowid = ?")?;
+    for key in changed_keys {
+        let mut rows = select.query([key])?;
+        let mut changes = Vec::new();
+        while let Some(row) = rows.next()? {
+            let source: String = row.get(1)?;
+            let name: String = row.get(2)?;
+            let previous: Option<String> = row.get(3)?;
+            let target = resolve_link(resolver, &name, &source);
+            if previous.as_deref() != target {
+                changes.push((row.get::<_, i64>(0)?, target));
+            }
+        }
+        drop(rows);
+        for (id, target) in changes {
+            update.execute(params![target, id])?;
+        }
+    }
+    Ok(())
 }
 
 pub fn search(vault: &Vault, query: &str, limit: u32) -> Result<Vec<Hit>> {
@@ -197,14 +318,14 @@ fn application_id(connection: &Connection) -> Result<i32> {
     Ok(connection.pragma_query_value(None, "application_id", |row| row.get(0))?)
 }
 
-fn check_database(connection: &Connection, vault: &Vault) -> Result<()> {
+fn check_database(connection: &Connection, vault: &Vault) -> Result<i32> {
     ensure!(
         application_id(connection)? == APPLICATION_ID,
         "database is not an obsidian-cli index"
     );
     let version: i32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
     ensure!(
-        version == SCHEMA_VERSION,
+        matches!(version, 1 | SCHEMA_VERSION),
         "unsupported index schema version {version}; choose a fresh --db path"
     );
     let identity: String =
@@ -213,7 +334,7 @@ fn check_database(connection: &Connection, vault: &Vault) -> Result<()> {
         identity == vault.identity,
         "index belongs to a different vault"
     );
-    Ok(())
+    Ok(version)
 }
 
 fn open_index(vault: &Vault) -> Result<Connection> {

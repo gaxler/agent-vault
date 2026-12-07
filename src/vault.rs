@@ -95,7 +95,7 @@ pub enum Resolution<'a> {
 }
 
 pub struct NotePaths<'a> {
-    exact: HashMap<String, Option<&'a str>>,
+    exact: HashMap<String, Vec<&'a str>>,
     names: HashMap<String, Vec<&'a str>>,
 }
 
@@ -108,58 +108,53 @@ impl<'a> NotePaths<'a> {
         for path in paths {
             let stem = without_extension(path).to_lowercase();
             index
-                .exact
-                .entry(stem.clone())
-                .and_modify(|value| *value = None)
-                .or_insert(Some(path));
-            index
                 .names
                 .entry(file_name(&stem).to_owned())
                 .or_default()
                 .push(path);
+            index.exact.entry(stem).or_default().push(path);
         }
         index
     }
 
-    pub fn resolve(&self, target: &str, source: Option<&'a str>) -> Resolution<'a> {
+    pub fn lookup_key(target: &str, source: &str) -> Option<String> {
+        // A fragment-only link depends on its own note, which is removed with the link.
         if target.is_empty() {
-            return source.map_or(Resolution::Missing, Resolution::Found);
+            return None;
         }
+        target_path(target, Some(source)).map(|(path, _)| note_key(&path))
+    }
 
-        let folder = source
-            .and_then(|path| path.rsplit_once('/').map(|(parent, _)| parent))
-            .unwrap_or("");
-        let relative = target.starts_with("./") || target.starts_with("../");
-        let rooted = target.starts_with('/');
-        if relative && source.is_none() {
-            return Resolution::Missing;
+    pub fn resolve(&self, target: &str, source: Option<&str>) -> Resolution<'a> {
+        if target.is_empty() {
+            return source
+                .and_then(|source| {
+                    self.exact
+                        .get(&without_extension(source).to_lowercase())
+                        .and_then(|paths| paths.iter().copied().find(|path| *path == source))
+                })
+                .map_or(Resolution::Missing, Resolution::Found);
         }
-        let Some(path) = normalize(if relative { folder } else { "" }, target) else {
+        let Some((path, anchored)) = target_path(target, source) else {
             return Resolution::Missing;
         };
         let stem = without_extension(&path).to_lowercase();
 
-        if rooted
-            || relative
-            || stem.contains('/')
-            || (source.is_none() && is_markdown(Path::new(target)))
-        {
-            if let Some(result) = self.exact_match(&stem, &path) {
-                return result;
+        if anchored || source.is_some() || stem.contains('/') || is_markdown(Path::new(target)) {
+            if let Some(paths) = self.exact.get(&stem) {
+                return match source {
+                    Some(_) => best_candidate(paths.iter().copied(), ""),
+                    None if paths.len() == 1 => Resolution::Found(paths[0]),
+                    None => match unique(paths.iter().copied().filter(|candidate| {
+                        without_extension(candidate) == without_extension(&path)
+                    })) {
+                        Resolution::Missing => Resolution::Ambiguous,
+                        result => result,
+                    },
+                };
             }
-            if rooted || relative {
+            if anchored {
                 return Resolution::Missing;
-            }
-        } else if source.is_some() {
-            let nearby = if folder.is_empty() {
-                path.clone()
-            } else {
-                format!("{folder}/{path}")
-            };
-            if let Some(result) =
-                self.exact_match(&without_extension(&nearby).to_lowercase(), &nearby)
-            {
-                return result;
             }
         }
 
@@ -167,37 +162,61 @@ impl<'a> NotePaths<'a> {
             return Resolution::Missing;
         };
         let suffix = format!("/{stem}");
-        let mut matches = candidates.iter().copied().filter(|candidate| {
+        let matches = candidates.iter().copied().filter(|candidate| {
             !stem.contains('/')
                 || without_extension(candidate)
                     .to_lowercase()
                     .ends_with(&suffix)
         });
-        match (matches.next(), matches.next()) {
-            (Some(path), None) => Resolution::Found(path),
-            (None, _) => Resolution::Missing,
-            _ => Resolution::Ambiguous,
+        match source {
+            Some(source) => best_candidate(matches, source),
+            None => unique(matches),
         }
     }
+}
 
-    fn exact_match(&self, stem: &str, original: &str) -> Option<Resolution<'a>> {
-        match self.exact.get(stem)? {
-            Some(path) => Some(Resolution::Found(path)),
-            None => {
-                let original = without_extension(original);
-                let mut candidates = self
-                    .names
-                    .get(file_name(stem))?
-                    .iter()
-                    .copied()
-                    .filter(|candidate| without_extension(candidate) == original);
-                Some(match (candidates.next(), candidates.next()) {
-                    (Some(path), None) => Resolution::Found(path),
-                    _ => Resolution::Ambiguous,
-                })
-            }
-        }
+pub fn note_key(path: &str) -> String {
+    file_name(without_extension(path)).to_lowercase()
+}
+
+fn target_path(target: &str, source: Option<&str>) -> Option<(String, bool)> {
+    let relative = target.starts_with("./") || target.starts_with("../");
+    let folder = if relative { parent(source?) } else { "" };
+    normalize(folder, target).map(|path| (path, relative || target.starts_with('/')))
+}
+
+fn unique<'a>(mut candidates: impl Iterator<Item = &'a str>) -> Resolution<'a> {
+    match (candidates.next(), candidates.next()) {
+        (Some(path), None) => Resolution::Found(path),
+        (None, _) => Resolution::Missing,
+        _ => Resolution::Ambiguous,
     }
+}
+
+fn best_candidate<'a>(candidates: impl Iterator<Item = &'a str>, source: &str) -> Resolution<'a> {
+    candidates
+        .min_by(|a, b| {
+            folder_distance(source, a)
+                .cmp(&folder_distance(source, b))
+                .then_with(|| natord::compare_ignore_case(a, b))
+                .then_with(|| a.cmp(b))
+        })
+        .map_or(Resolution::Missing, Resolution::Found)
+}
+
+fn folder_distance(source: &str, target: &str) -> usize {
+    let source = parent(source).split_terminator('/');
+    let target = parent(target).split_terminator('/');
+    let shared = source
+        .clone()
+        .zip(target.clone())
+        .take_while(|(a, b)| a == b)
+        .count();
+    source.count() + target.count() - 2 * shared
+}
+
+fn parent(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(parent, _)| parent)
 }
 
 fn normalize(folder: &str, target: &str) -> Option<String> {

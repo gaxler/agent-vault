@@ -8,6 +8,7 @@ description = "Read-only indexing and search for Obsidian vaults"
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 dirs = "6"
+natord = "1"
 pulldown-cmark = { version = "0.13", default-features = false }
 rusqlite = { version = "0.38", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
