@@ -1,12 +1,14 @@
 mod index;
 mod markdown;
+mod model;
+mod semantic;
 mod vault;
 
 use std::io::{self, Write};
 use std::path::PathBuf;
 
 use anyhow::Result;
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -26,10 +28,16 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Build or refresh the local vault index
-    Index,
-    /// Find paragraphs by keyword
+    Index {
+        /// Enable local semantic indexing for this vault
+        #[arg(long)]
+        embeddings: bool,
+    },
+    /// Find paragraphs by keyword or meaning
     Search {
         query: String,
+        #[arg(long, value_enum, default_value_t = SearchMode::Keyword)]
+        mode: SearchMode,
         #[arg(long)]
         json: bool,
         #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..))]
@@ -43,14 +51,20 @@ enum Command {
     },
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+enum SearchMode {
+    Keyword,
+    Hybrid,
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
     let vault = vault::Vault::open(&cli.vault, cli.db)?;
     let mut output = io::stdout().lock();
 
     match cli.command {
-        Command::Index => {
-            let stats = index::refresh(&vault)?;
+        Command::Index { embeddings } => {
+            let stats = index::refresh(&vault, embeddings)?;
             writeln!(
                 output,
                 "Indexed {} notes, {} paragraphs, and {} wikilinks ({} resolved).",
@@ -61,9 +75,24 @@ fn main() -> Result<()> {
                 "Refreshed {} notes and removed {}.",
                 stats.refreshed, stats.removed
             )?;
+            if let Some(embeddings) = stats.embeddings {
+                writeln!(
+                    output,
+                    "Generated {} embeddings and reused {}.",
+                    embeddings.generated, embeddings.reused
+                )?;
+            }
         }
-        Command::Search { query, json, limit } => {
-            let hits = index::search(&vault, &query, limit)?;
+        Command::Search {
+            query,
+            json,
+            limit,
+            mode,
+        } => {
+            let hits = match mode {
+                SearchMode::Keyword => index::search(&vault, &query, limit)?,
+                SearchMode::Hybrid => index::hybrid_search(&vault, &query, limit)?,
+            };
             if json {
                 write_json(&mut output, &hits)?;
             } else {
