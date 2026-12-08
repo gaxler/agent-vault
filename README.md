@@ -48,6 +48,16 @@ To run the integration test that downloads and exercises the real model:
 cargo test --release --test vault hybrid_search_with_bge -- --ignored
 ```
 
+## Swarm onboarding
+
+Give each agent the vault path and tell it to run `obsidian-cli swarm guide`. The command prints Markdown to stdout and works before the agent has selected a vault.
+
+Edit the bundled guide in [`docs/swarm-guide.md`](docs/swarm-guide.md). Try changes with an existing binary by passing the edited file.
+
+```sh
+obsidian-cli swarm guide --file docs/swarm-guide.md
+```
+
 ## Swarm tasks in Obsidian
 
 Add a checkbox with an Obsidian Tasks ID and the `#swarm` tag to a vault note.
@@ -73,7 +83,7 @@ obsidian-cli --vault ~/Notes swarm task claim swarm-retry-01 --agent reviewer
 obsidian-cli --vault ~/Notes swarm task done swarm-retry-01 --agent reviewer --token "$CLAIM_TOKEN"
 ```
 
-Swarm commands print JSON. Save the token returned by `task claim` and pass it to `task renew`, `task release`, or `task done`. A claim lasts five minutes by default. Use `--lease-seconds` to adjust the duration. Omitting the task ID from `task claim` selects the next available task by priority, due date, and source location, or returns `null` when none are available.
+Swarm task and message commands print JSON. Save the token returned by `task claim` and pass it to `task renew`, `task release`, or `task done`. A claim lasts five minutes by default. Use `--lease-seconds` to adjust the duration. Omitting the task ID from `task claim` selects the next available task by priority, due date, and source location, or returns `null` when none are available.
 
 Task commands refresh directly from Markdown. Completing a task in a Tasks query clears its claim on the next refresh. Completing it through the CLI updates the source checkbox. The CLI follows the ID when a task moves and checks the file for intervening edits before replacing it. Dependencies use Tasks IDs, and a task becomes available after its dependencies finish. Complete recurring or delete-on-completion tasks in Obsidian to apply the plugin's completion behavior.
 

@@ -349,3 +349,51 @@ fn messages_persist_and_can_be_resumed_with_a_cursor() {
     let delivered = success(sleeping.wait_with_output().unwrap());
     assert_eq!(delivered["messages"], json!([reply]));
 }
+
+#[test]
+fn guide_prints_the_bundled_markdown_without_opening_vault_or_state() {
+    let temp = tempfile::tempdir().unwrap();
+    let vault = temp.path().join("missing-vault");
+    let state = temp.path().join("state/swarm.sqlite3");
+    let output = Command::new(env!("CARGO_BIN_EXE_obsidian-cli"))
+        .current_dir(temp.path())
+        .arg("--vault")
+        .arg(&vault)
+        .args(["swarm", "--state-db"])
+        .arg(&state)
+        .arg("guide")
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stdout, include_bytes!("../docs/swarm-guide.md"));
+    assert!(!state.parent().unwrap().exists());
+}
+
+#[test]
+fn guide_prints_the_current_override_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("experiment guide.md");
+    for markdown in [
+        "# First version\n",
+        "# Revised version\n\nTry a shorter brief.\n",
+    ] {
+        fs::write(&file, markdown).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_obsidian-cli"))
+            .current_dir(temp.path())
+            .args(["swarm", "guide", "--file", "experiment guide.md"])
+            .output()
+            .unwrap();
+
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.stdout, markdown.as_bytes());
+    }
+}
