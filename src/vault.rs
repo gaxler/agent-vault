@@ -74,7 +74,7 @@ impl Vault {
     }
 }
 
-fn canonical_destination(path: &Path) -> Result<PathBuf> {
+pub(crate) fn canonical_destination(path: &Path) -> Result<PathBuf> {
     match fs::symlink_metadata(path) {
         Ok(_) => path
             .canonicalize()
@@ -88,7 +88,7 @@ fn canonical_destination(path: &Path) -> Result<PathBuf> {
     }
 }
 
-fn is_markdown(path: &Path) -> bool {
+pub(crate) fn is_markdown(path: &Path) -> bool {
     path.extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
 }

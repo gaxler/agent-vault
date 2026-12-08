@@ -47,3 +47,44 @@ To run the integration test that downloads and exercises the real model:
 ```sh
 cargo test --release --test vault hybrid_search_with_bge -- --ignored
 ```
+
+## Swarm tasks in Obsidian
+
+Add a checkbox with an Obsidian Tasks ID and the `#swarm` tag to a vault note.
+
+```markdown
+- [ ] Review [[Projects/Payments#Retries]] #task #swarm ⏫ 📅 2026-12-15 🆔 swarm-retry-01
+```
+
+Use a Tasks query to track the work in Obsidian.
+
+```tasks
+not done
+tags include #swarm
+sort by due
+```
+
+The CLI uses the Tasks plugin's selected emoji or Dataview format and completion-date setting. In Dataview format, the example uses `[priority:: high] [due:: 2026-12-15] [id:: swarm-retry-01]`. The `--task-format` flag overrides format detection. Keep any tag your Tasks global filter requires. The CLI reports missing or duplicate IDs in `task list` so you can fix them in the source note.
+
+```sh
+obsidian-cli --vault ~/Notes swarm task list
+obsidian-cli --vault ~/Notes swarm task add Work.md 'Check [[Incident Report]]' --priority high
+obsidian-cli --vault ~/Notes swarm task claim swarm-retry-01 --agent reviewer
+obsidian-cli --vault ~/Notes swarm task done swarm-retry-01 --agent reviewer --token "$CLAIM_TOKEN"
+```
+
+Swarm commands print JSON. Save the token returned by `task claim` and pass it to `task renew`, `task release`, or `task done`. A claim lasts five minutes by default. Use `--lease-seconds` to adjust the duration. Omitting the task ID from `task claim` selects the next available task by priority, due date, and source location, or returns `null` when none are available.
+
+Task commands refresh directly from Markdown. Completing a task in a Tasks query clears its claim on the next refresh. Completing it through the CLI updates the source checkbox. The CLI follows the ID when a task moves and checks the file for intervening edits before replacing it. Dependencies use Tasks IDs, and a task becomes available after its dependencies finish. Complete recurring or delete-on-completion tasks in Obsidian to apply the plugin's completion behavior.
+
+## Swarm messages
+
+```sh
+obsidian-cli --vault ~/Notes swarm send --from planner --to reviewer --task swarm-retry-01 'Check the incident report'
+obsidian-cli --vault ~/Notes swarm inbox --agent reviewer --after 0 --wait-seconds 30
+obsidian-cli --vault ~/Notes swarm send --from reviewer --reply-to 1 'Found the decision in [[Payment Incident#Outcome]]'
+```
+
+Omit `--to` to broadcast. Use `--stdin` for a multiline message. Inbox results include `next_cursor`, which you can pass back as `--after` to resume reading. Direct replies inherit the recipient and task context from the original message.
+
+Workers on the same machine share one durable SQLite database per vault. The default location is `obsidian-cli/swarm` under the OS user data directory, outside the vault and the rebuildable search cache. If you set `--state-db`, use the same path for every worker in the queue.
