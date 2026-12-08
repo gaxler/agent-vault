@@ -7,11 +7,11 @@ use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use crate::markdown;
 use crate::vault::{NotePaths, Resolution, Vault, note_key, split_target};
+use crate::{markdown, semantic};
 
 const APPLICATION_ID: i32 = 0x4f4e434c;
-const SCHEMA_VERSION: i32 = 2;
+const SCHEMA_VERSION: i32 = 3;
 const SCHEMA: &str = "
     CREATE TABLE notes (path TEXT PRIMARY KEY, fingerprint BLOB NOT NULL);
     CREATE TABLE passages (
@@ -56,6 +56,7 @@ pub struct Stats {
     pub resolved_links: i64,
     pub refreshed: usize,
     pub removed: usize,
+    pub embeddings: Option<semantic::Stats>,
 }
 
 #[derive(Serialize)]
@@ -76,7 +77,7 @@ pub struct Backlink {
     pub fragment: Option<String>,
 }
 
-pub fn refresh(vault: &Vault) -> Result<Stats> {
+pub fn refresh(vault: &Vault, embeddings: bool) -> Result<Stats> {
     if let Some(parent) = vault.database.parent() {
         fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
     }
@@ -171,6 +172,12 @@ pub fn refresh(vault: &Vault) -> Result<Stats> {
         }
     }
 
+    let embeddings = semantic::refresh(
+        &transaction,
+        vault,
+        embeddings,
+        refreshed > 0 || !removed.is_empty(),
+    )?;
     let paragraphs =
         transaction.query_row("SELECT count(*) FROM passages", [], |row| row.get(0))?;
     let (links, resolved_links) = transaction.query_row(
@@ -186,26 +193,34 @@ pub fn refresh(vault: &Vault) -> Result<Stats> {
         resolved_links,
         refreshed,
         removed: removed.len(),
+        embeddings,
     })
 }
 
 fn initialize(db: &Connection, vault: &Vault) -> Result<()> {
-    if application_id(db)? == 0 {
+    let version = if application_id(db)? == 0 {
         let tables: i64 =
             db.query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get(0))?;
         ensure!(tables == 0, "database already contains unrelated data");
         db.execute_batch("CREATE TABLE vault (identity TEXT NOT NULL)")?;
         db.execute("INSERT INTO vault VALUES (?)", [&vault.identity])?;
         db.pragma_update(None, "application_id", APPLICATION_ID)?;
+        0
     } else {
-        if check_database(db, vault)? == SCHEMA_VERSION {
-            return Ok(());
-        }
+        check_database(db, vault)?
+    };
+
+    if version == 1 {
         // Version 1 did not retain note fingerprints or lookup keys. Populate them from the vault.
         db.execute_batch("DROP TABLE links; DROP TABLE paragraphs; DROP TABLE notes;")?;
     }
-    db.execute_batch(SCHEMA)?;
-    db.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    if version < 2 {
+        db.execute_batch(SCHEMA)?;
+    }
+    if version < SCHEMA_VERSION {
+        db.execute_batch(semantic::SCHEMA)?;
+        db.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    }
     Ok(())
 }
 
@@ -246,35 +261,86 @@ fn recheck_links(
 }
 
 pub fn search(vault: &Vault, query: &str, limit: u32) -> Result<Vec<Hit>> {
+    let query = keyword_query(query)?;
+    let (db, _) = open_index(vault)?;
+    Ok(keyword_hits(&db, &query, limit)?
+        .into_iter()
+        .map(|(_, hit)| hit)
+        .collect())
+}
+
+pub fn hybrid_search(vault: &Vault, query: &str, limit: u32) -> Result<Vec<Hit>> {
+    let keyword_query = keyword_query(query)?;
+    let (mut db, version) = open_index(vault)?;
+    ensure!(
+        version >= SCHEMA_VERSION,
+        "run index --embeddings to build the semantic index"
+    );
+    let transaction = db.transaction()?;
+    let candidate_limit = limit.max(50);
+    let keywords = keyword_hits(&transaction, &keyword_query, candidate_limit)?;
+    let neighbors = semantic::nearest(&transaction, vault, query.trim(), candidate_limit as usize)?;
+    let ids = semantic::fuse(
+        keywords.iter().map(|(id, _)| *id),
+        &neighbors,
+        limit as usize,
+    );
+    let mut keywords: HashMap<_, _> = keywords.into_iter().collect();
+    let mut passage = transaction.prepare(
+        "SELECT path, headings, start_line, end_line, excerpt FROM passages WHERE id = ?",
+    )?;
+    let mut hits = Vec::with_capacity(ids.len());
+    for id in ids {
+        if let Some(hit) = keywords.remove(&id) {
+            hits.push(hit);
+        } else {
+            let mut rows = passage.query([id])?;
+            let row = rows
+                .next()?
+                .context("semantic result is missing its source passage")?;
+            hits.push(read_hit(row)?);
+        }
+    }
+    Ok(hits)
+}
+
+fn keyword_query(query: &str) -> Result<String> {
     let query = query
         .split_whitespace()
         .map(|word| format!("\"{}\"", word.replace('"', "\"\"")))
         .collect::<Vec<_>>()
         .join(" AND ");
     ensure!(!query.is_empty(), "search query must contain a keyword");
-    let db = open_index(vault)?;
+    Ok(query)
+}
+
+fn keyword_hits(db: &Connection, query: &str, limit: u32) -> Result<Vec<(i64, Hit)>> {
     let mut statement = db.prepare(
-        "SELECT path, headings, start_line, end_line, excerpt
+        "SELECT path, headings, start_line, end_line, excerpt, rowid
          FROM paragraphs WHERE paragraphs MATCH ?
          ORDER BY rank, path, start_line, rowid LIMIT ?",
     )?;
     let mut rows = statement.query(params![query, limit])?;
     let mut hits = Vec::new();
     while let Some(row) = rows.next()? {
-        let headings: String = row.get(1)?;
-        hits.push(Hit {
-            path: row.get(0)?,
-            heading_path: serde_json::from_str(&headings)?,
-            start_line: row.get(2)?,
-            end_line: row.get(3)?,
-            excerpt: row.get(4)?,
-        });
+        hits.push((row.get(5)?, read_hit(row)?));
     }
     Ok(hits)
 }
 
+fn read_hit(row: &rusqlite::Row<'_>) -> Result<Hit> {
+    let headings: String = row.get(1)?;
+    Ok(Hit {
+        path: row.get(0)?,
+        heading_path: serde_json::from_str(&headings)?,
+        start_line: row.get(2)?,
+        end_line: row.get(3)?,
+        excerpt: row.get(4)?,
+    })
+}
+
 pub fn backlinks(vault: &Vault, target: &str) -> Result<Vec<Backlink>> {
-    let mut db = open_index(vault)?;
+    let (mut db, _) = open_index(vault)?;
     let transaction = db.transaction()?;
     let paths = {
         let mut statement = transaction.prepare("SELECT path FROM notes")?;
@@ -325,7 +391,7 @@ fn check_database(connection: &Connection, vault: &Vault) -> Result<i32> {
     );
     let version: i32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
     ensure!(
-        matches!(version, 1 | SCHEMA_VERSION),
+        (1..=SCHEMA_VERSION).contains(&version),
         "unsupported index schema version {version}; choose a fresh --db path"
     );
     let identity: String =
@@ -337,7 +403,7 @@ fn check_database(connection: &Connection, vault: &Vault) -> Result<i32> {
     Ok(version)
 }
 
-fn open_index(vault: &Vault) -> Result<Connection> {
+fn open_index(vault: &Vault) -> Result<(Connection, i32)> {
     let connection = Connection::open_with_flags(&vault.database, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .with_context(|| {
             format!(
@@ -346,6 +412,6 @@ fn open_index(vault: &Vault) -> Result<Connection> {
             )
         })?;
     connection.busy_timeout(Duration::from_secs(10))?;
-    check_database(&connection, vault)?;
-    Ok(connection)
+    let version = check_database(&connection, vault)?;
+    Ok((connection, version))
 }

@@ -38,6 +38,21 @@ impl Vault {
         })
     }
 
+    pub fn model_cache(&self, revision: &str) -> Result<PathBuf> {
+        let cache = self
+            .database
+            .parent()
+            .context("missing parent for index database")?
+            .join("obsidian-cli-models")
+            .join(revision);
+        let cache = canonical_destination(&cache)?;
+        ensure!(
+            !cache.starts_with(&self.root),
+            "model cache must be outside the vault"
+        );
+        Ok(cache)
+    }
+
     pub fn note_paths(&self) -> Result<Vec<String>> {
         let mut paths = Vec::new();
         for entry in WalkDir::new(&self.root).into_iter().filter_entry(|entry| {

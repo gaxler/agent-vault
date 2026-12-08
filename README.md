@@ -1,6 +1,6 @@
 # obsidian-cli
 
-A Rust CLI that indexes the Markdown files in an Obsidian vault and returns keyword matches and backlinks with source locations. Obsidian and the CLI can point at the same vault.
+A Rust CLI that indexes the Markdown files in an Obsidian vault and returns keyword and semantic matches and backlinks with source locations. Obsidian and the CLI can point at the same vault.
 
 ## Usage
 
@@ -20,3 +20,20 @@ The vault defaults to the current directory. The index lives in the OS user cach
 The scanner reads UTF-8 Markdown and skips hidden files, hidden folders, and symlink entries. It skips YAML frontmatter when extracting paragraphs and links. The resolver supports note names, path-qualified targets, relative paths, heading and block fragments, and display text in wikilinks. It tries a vault-relative match first. For duplicate short names and partial paths, it prefers nearby folders and uses natural path order to break ties. A relative link starting with `./` or `../` resolves from the source folder. If a backlink query uses an ambiguous short name, supply its full vault-relative path. Fragment text is preserved as written.
 
 Link resolution has been checked against the Obsidian 1.15.1 desktop app on a fixture vault with duplicate note names, relative paths, and heading and block references. The Rust integration tests cover representative cases from that comparison.
+
+## Hybrid search
+
+```sh
+cargo run --release -- --vault /path/to/vault index --embeddings
+cargo run --release -- --vault /path/to/vault search --mode hybrid 'why did we stop retrying payments?' --json
+```
+
+The first command enables embeddings for this vault. Later runs of `index` keep them up to date. The CLI embeds each paragraph with its note title and heading path, and reuses embeddings when that text stays the same. The model reads up to 512 tokens per input. Keyword search covers the full paragraph. JSON results use the same fields as keyword search.
+
+The CLI downloads the English BGE small v1.5 model on first use and caches its files beside the database, outside the vault. Embeddings and queries run locally on the CPU. Once the model files are cached, hybrid search works offline. Each hybrid query combines SQLite keyword ranking with an exact vector scan, so query cost grows with the number of indexed passages. Linux source builds require the OpenSSL development headers.
+
+To run the integration test that downloads and exercises the real model:
+
+```sh
+cargo test --release --test vault hybrid_search_with_bge -- --ignored
+```

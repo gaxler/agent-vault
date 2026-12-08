@@ -300,3 +300,151 @@ fn migrates_the_previous_cache_on_refresh() {
     );
     assert_eq!(fixture.json(&["search", "Old", "--json"]), json!([]));
 }
+
+#[test]
+fn hybrid_search_requires_opt_in_and_handles_empty_vaults() {
+    let fixture = Fixture::new();
+    fixture.success(&["index"]);
+
+    let disabled = fixture.run(&["search", "example", "--mode", "hybrid", "--json"]);
+    assert!(!disabled.status.success());
+    assert!(String::from_utf8_lossy(&disabled.stderr).contains("index --embeddings"));
+    assert!(
+        !fixture
+            .db
+            .parent()
+            .unwrap()
+            .join("obsidian-cli-models")
+            .exists()
+    );
+
+    fixture.success(&["index", "--embeddings"]);
+    assert_eq!(
+        fixture.json(&["search", "example", "--mode", "hybrid", "--json"]),
+        json!([])
+    );
+    assert!(
+        !fixture
+            .db
+            .parent()
+            .unwrap()
+            .join("obsidian-cli-models")
+            .exists()
+    );
+}
+
+#[test]
+fn upgrades_version_two_without_reparsing_unchanged_notes() {
+    let fixture = Fixture::new();
+    fixture.write("Old.md", "Original paragraph.");
+    fixture.success(&["index"]);
+    let db = Connection::open(&fixture.db).unwrap();
+    db.execute_batch(
+        "
+        DROP INDEX passage_embeddings;
+        ALTER TABLE passages DROP COLUMN embedding_key;
+        ALTER TABLE vault DROP COLUMN embedding_model;
+        DROP TABLE embeddings;
+        PRAGMA user_version = 2;
+    ",
+    )
+    .unwrap();
+    drop(db);
+
+    assert_eq!(
+        fixture.json(&["search", "original", "--json"])[0]["path"],
+        "Old.md"
+    );
+    let output = fixture.success(&["index"]);
+    assert!(String::from_utf8_lossy(&output).contains("Refreshed 0 notes and removed 0."));
+    assert_eq!(
+        fixture.json(&["search", "original", "--json"])[0]["path"],
+        "Old.md"
+    );
+}
+
+#[test]
+#[ignore = "downloads and runs the BGE model"]
+fn hybrid_search_with_bge() {
+    let fixture = Fixture::new();
+    let billing = "# Operations\n## Billing\n\nAutomatic retries were disabled after some customers were charged twice.\n\nTrack the receipt number before escalating.";
+    fixture.write("Payments.md", billing);
+    fixture.write(
+        "Queues.md",
+        "# Workers\n\nWorker job retry intervals back off after infrastructure errors.",
+    );
+    fixture.write(
+        "Invoices.md",
+        "# Accounting\n\nReview monthly subscription invoices and payment statements.",
+    );
+    fixture.write(
+        "Config.md",
+        "# Configuration\n\nPAYOUT_RECONCILER_V3 selects the settlement worker.",
+    );
+    fixture.success(&["index"]);
+    let built = fixture.success(&["index", "--embeddings"]);
+    assert!(String::from_utf8_lossy(&built).contains("Generated 5 embeddings and reused 0."));
+
+    let paraphrase = "Why did we stop reattempting declined transactions?";
+    assert_eq!(fixture.json(&["search", paraphrase, "--json"]), json!([]));
+    let hits = fixture.json(&[
+        "search", paraphrase, "--mode", "hybrid", "--json", "--limit", "1",
+    ]);
+    assert_eq!(
+        hits,
+        json!([{
+            "path": "Payments.md",
+            "heading_path": ["Operations", "Billing"],
+            "start_line": 4,
+            "end_line": 4,
+            "excerpt": "Automatic retries were disabled after some customers were charged twice."
+        }])
+    );
+    let exact = fixture.json(&[
+        "search",
+        "PAYOUT_RECONCILER_V3",
+        "--mode",
+        "hybrid",
+        "--json",
+        "--limit",
+        "1",
+    ]);
+    assert_eq!(exact[0]["path"], "Config.md");
+
+    fixture.write("Payments.md", format!("\n\n{billing}"));
+    let shifted = fixture.success(&["index"]);
+    assert!(String::from_utf8_lossy(&shifted).contains("Generated 0 embeddings and reused 2."));
+    let shifted_hit = fixture.json(&[
+        "search", paraphrase, "--mode", "hybrid", "--json", "--limit", "1",
+    ]);
+    assert_eq!(shifted_hit[0]["start_line"], 6);
+
+    fixture.write(
+        "Payments.md",
+        format!(
+            "\n\n{}",
+            billing.replace(
+                "Track the receipt number before escalating.",
+                "Confirm the invoice identifier before escalating.",
+            )
+        ),
+    );
+    let edited = fixture.success(&["index"]);
+    assert!(String::from_utf8_lossy(&edited).contains("Generated 1 embeddings and reused 1."));
+
+    fs::remove_file(fixture.vault.join("Payments.md")).unwrap();
+    fixture.success(&["index"]);
+    let after_delete = fixture.json(&["search", paraphrase, "--mode", "hybrid", "--json"]);
+    assert!(
+        after_delete
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|hit| hit["path"] != "Payments.md")
+    );
+    let db = Connection::open(&fixture.db).unwrap();
+    let remaining: i64 = db
+        .query_row("SELECT count(*) FROM embeddings", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(remaining, 3);
+}
