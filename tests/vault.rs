@@ -2,6 +2,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
+use rusqlite::Connection;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -118,9 +119,10 @@ fn resolves_wikilinks_and_embeds_with_fragments() {
         }])
     );
     let all = fixture.json(&["backlinks", "A/Plan", "--json"]);
-    assert_eq!(all.as_array().unwrap().len(), 2);
+    assert_eq!(all.as_array().unwrap().len(), 3);
     assert_eq!(all[1]["link"], "![[Plan#^decision]]");
     assert_eq!(all[1]["fragment"], "^decision");
+    assert_eq!(all[2]["path"], "Root.md");
     assert_eq!(
         fixture.json(&["backlinks", "B/Plan", "--json"])[0]["path"],
         "Root.md"
@@ -146,4 +148,155 @@ fn rejects_database_inside_vault_before_creating_directories() {
     fixture.db = fixture.vault.join("cache/index.sqlite3");
     assert!(!fixture.run(&["index"]).status.success());
     assert!(!fixture.vault.join("cache").exists());
+}
+
+#[test]
+fn resolves_duplicate_names_like_the_obsidian_fixture() {
+    // Targets observed in the Obsidian 1.15.1 desktop metadata cache.
+    let fixture = Fixture::new();
+    for path in [
+        "A/Plan.md",
+        "A/Nested/Plan.md",
+        "AA/Nested/Plan.md",
+        "B/Plan.md",
+        "Folder 2/Numbered.md",
+        "Folder 10/Numbered.md",
+    ] {
+        fixture.write(path, "# Retries");
+    }
+    fixture.write(
+        "A/Source.md",
+        "[[Nested/Plan]]\n\n[[../B/Plan]]\n\n[[./Plan]]",
+    );
+    fixture.write("AA/Source.md", "[[Plan]]");
+    fixture.write("Root.md", "[[Plan]]\n\n[[Numbered]]");
+    fixture.success(&["index"]);
+
+    for (target, source, raw) in [
+        ("A/Nested/Plan", "A/Source.md", "[[Nested/Plan]]"),
+        ("B/Plan", "A/Source.md", "[[../B/Plan]]"),
+        ("A/Plan", "A/Source.md", "[[./Plan]]"),
+        ("A/Plan", "Root.md", "[[Plan]]"),
+        ("AA/Nested/Plan", "AA/Source.md", "[[Plan]]"),
+        ("Folder 2/Numbered", "Root.md", "[[Numbered]]"),
+    ] {
+        let hits = fixture.json(&["backlinks", target, "--json"]);
+        assert!(
+            hits.as_array()
+                .unwrap()
+                .iter()
+                .any(|hit| hit["path"] == source && hit["link"] == raw),
+            "expected {source} {raw} to resolve to {target}"
+        );
+    }
+    assert_eq!(
+        fixture.json(&["backlinks", "Folder 10/Numbered", "--json"]),
+        json!([])
+    );
+}
+
+#[test]
+fn refreshes_unchanged_links_when_a_target_is_added_moved_or_removed() {
+    let fixture = Fixture::new();
+    fixture.write("A/Plan.md", "Alpha content.");
+    fixture.write("B/Plan.md", "Bravo content.");
+    fixture.write("B/Source.md", "Searchable paragraph. [[Plan]]");
+    fixture.success(&["index"]);
+    assert_eq!(
+        fixture.json(&["backlinks", "B/Plan", "--json"])[0]["path"],
+        "B/Source.md"
+    );
+
+    fixture.write("Plan.md", "Root content.");
+    let refreshed = fixture.success(&["index"]);
+    assert!(String::from_utf8_lossy(&refreshed).contains("Refreshed 1 notes and removed 0."));
+    assert_eq!(fixture.json(&["backlinks", "B/Plan", "--json"]), json!([]));
+    assert_eq!(
+        fixture.json(&["backlinks", "Plan.md", "--json"])[0]["path"],
+        "B/Source.md"
+    );
+
+    fs::rename(
+        fixture.vault.join("Plan.md"),
+        fixture.vault.join("Archive.md"),
+    )
+    .unwrap();
+    let refreshed = fixture.success(&["index"]);
+    assert!(String::from_utf8_lossy(&refreshed).contains("Refreshed 1 notes and removed 1."));
+    assert_eq!(
+        fixture.json(&["search", "Root content", "--json"])[0]["path"],
+        "Archive.md"
+    );
+    assert_eq!(
+        fixture.json(&["backlinks", "B/Plan", "--json"])[0]["path"],
+        "B/Source.md"
+    );
+
+    fs::remove_file(fixture.vault.join("B/Plan.md")).unwrap();
+    fixture.success(&["index"]);
+    assert_eq!(
+        fixture.json(&["backlinks", "A/Plan", "--json"])[0]["path"],
+        "B/Source.md"
+    );
+    assert_eq!(fixture.json(&["search", "Bravo", "--json"]), json!([]));
+
+    let unchanged = fixture.success(&["index"]);
+    assert!(String::from_utf8_lossy(&unchanged).contains("Refreshed 0 notes and removed 0."));
+    assert_eq!(
+        fixture.json(&["search", "searchable", "--json"])[0]["path"],
+        "B/Source.md"
+    );
+}
+
+#[test]
+fn migrates_the_previous_cache_on_refresh() {
+    let fixture = Fixture::new();
+    fixture.write("Old.md", "New paragraph.");
+    fs::create_dir_all(fixture.db.parent().unwrap()).unwrap();
+    let db = Connection::open(&fixture.db).unwrap();
+    let identity = format!("{:x}", {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(
+            fixture
+                .vault
+                .canonicalize()
+                .unwrap()
+                .as_os_str()
+                .as_encoded_bytes(),
+        )
+    });
+    db.execute_batch("
+        PRAGMA application_id = 0x4f4e434c;
+        PRAGMA user_version = 1;
+        CREATE TABLE vault (identity TEXT NOT NULL);
+        CREATE TABLE notes (path TEXT PRIMARY KEY);
+        CREATE VIRTUAL TABLE paragraphs USING fts5(
+            excerpt, path UNINDEXED, headings UNINDEXED, start_line UNINDEXED, end_line UNINDEXED
+        );
+        CREATE TABLE links (source_path TEXT, line INTEGER, raw TEXT, target_path TEXT, fragment TEXT);
+        INSERT INTO notes VALUES ('Old.md');
+        INSERT INTO paragraphs VALUES ('Old paragraph.', 'Old.md', '[]', 1, 1);
+    ").unwrap();
+    db.execute("INSERT INTO vault VALUES (?)", [&identity])
+        .unwrap();
+    drop(db);
+
+    assert_eq!(
+        fixture.json(&["search", "Old", "--json"])[0]["path"],
+        "Old.md"
+    );
+    fixture.write("Bad.md", [0xff]);
+    assert!(!fixture.run(&["index"]).status.success());
+    assert_eq!(
+        fixture.json(&["search", "Old", "--json"])[0]["path"],
+        "Old.md"
+    );
+
+    fs::remove_file(fixture.vault.join("Bad.md")).unwrap();
+    fixture.success(&["index"]);
+    assert_eq!(
+        fixture.json(&["search", "New", "--json"])[0]["path"],
+        "Old.md"
+    );
+    assert_eq!(fixture.json(&["search", "Old", "--json"]), json!([]));
 }
