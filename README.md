@@ -21,6 +21,16 @@ The scanner reads UTF-8 Markdown and skips hidden files, hidden folders, and sym
 
 Link resolution has been checked against the Obsidian 1.15.1 desktop app on a fixture vault with duplicate note names, relative paths, and heading and block references. The Rust integration tests cover representative cases from that comparison.
 
+## Follow links from search results
+
+```sh
+cargo run -- --vault /path/to/vault search 'retry policy' --expand-links 1 --related-limit 5 --json
+```
+
+With `--expand-links 1`, JSON returns an object with `hits` and `related_notes` arrays. Each related note includes its `path`, the zero-based `seed_hit` index into `hits`, the link `direction` relative to that hit, and the link's `source_path`, 1-based `line`, original `link` text, and optional `fragment`.
+
+Expansion checks all resolved wikilinks and embeds in and out of each matched note. It skips notes already in `hits` and returns each related path once. The first connection wins in hit order, with outgoing links first for each hit, then path and line order. `--related-limit` caps the total related notes across all hits and defaults to 10. `--limit` controls the number of paragraph hits separately. The feature works with keyword and hybrid search.
+
 ## Hybrid search
 
 ```sh

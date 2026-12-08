@@ -68,6 +68,45 @@ pub struct Hit {
     pub excerpt: String,
 }
 
+#[derive(Clone, Copy, clap::ValueEnum)]
+pub enum SearchMode {
+    Keyword,
+    Hybrid,
+}
+
+#[derive(Serialize)]
+pub struct SearchResults {
+    pub hits: Vec<Hit>,
+    pub related_notes: Option<Vec<RelatedNote>>,
+}
+
+#[derive(Serialize)]
+pub struct RelatedNote {
+    pub path: String,
+    pub seed_hit: usize,
+    pub direction: LinkDirection,
+    pub source_path: String,
+    pub line: i64,
+    pub link: String,
+    pub fragment: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LinkDirection {
+    Outgoing,
+    Incoming,
+}
+
+impl LinkDirection {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Outgoing => "outgoing",
+            Self::Incoming => "incoming",
+        }
+    }
+}
+
 #[derive(Serialize)]
 pub struct Backlink {
     pub path: String,
@@ -260,33 +299,55 @@ fn recheck_links(
     Ok(())
 }
 
-pub fn search(vault: &Vault, query: &str, limit: u32) -> Result<Vec<Hit>> {
-    let query = keyword_query(query)?;
-    let (db, _) = open_index(vault)?;
-    Ok(keyword_hits(&db, &query, limit)?
-        .into_iter()
-        .map(|(_, hit)| hit)
-        .collect())
-}
-
-pub fn hybrid_search(vault: &Vault, query: &str, limit: u32) -> Result<Vec<Hit>> {
+pub fn search(
+    vault: &Vault,
+    query: &str,
+    limit: u32,
+    mode: SearchMode,
+    related_limit: Option<u32>,
+) -> Result<SearchResults> {
     let keyword_query = keyword_query(query)?;
     let (mut db, version) = open_index(vault)?;
-    ensure!(
-        version >= SCHEMA_VERSION,
-        "run index --embeddings to build the semantic index"
-    );
     let transaction = db.transaction()?;
+    let hits = match mode {
+        SearchMode::Keyword => keyword_hits(&transaction, &keyword_query, limit)?
+            .into_iter()
+            .map(|(_, hit)| hit)
+            .collect(),
+        SearchMode::Hybrid => {
+            ensure!(
+                version >= SCHEMA_VERSION,
+                "run index --embeddings to build the semantic index"
+            );
+            hybrid_hits(&transaction, vault, query, &keyword_query, limit)?
+        }
+    };
+    let related_notes = related_limit
+        .map(|limit| expand_links(&transaction, &hits, limit as usize))
+        .transpose()?;
+    Ok(SearchResults {
+        hits,
+        related_notes,
+    })
+}
+
+fn hybrid_hits(
+    db: &Connection,
+    vault: &Vault,
+    query: &str,
+    keyword_query: &str,
+    limit: u32,
+) -> Result<Vec<Hit>> {
     let candidate_limit = limit.max(50);
-    let keywords = keyword_hits(&transaction, &keyword_query, candidate_limit)?;
-    let neighbors = semantic::nearest(&transaction, vault, query.trim(), candidate_limit as usize)?;
+    let keywords = keyword_hits(db, keyword_query, candidate_limit)?;
+    let neighbors = semantic::nearest(db, vault, query.trim(), candidate_limit as usize)?;
     let ids = semantic::fuse(
         keywords.iter().map(|(id, _)| *id),
         &neighbors,
         limit as usize,
     );
     let mut keywords: HashMap<_, _> = keywords.into_iter().collect();
-    let mut passage = transaction.prepare(
+    let mut passage = db.prepare(
         "SELECT path, headings, start_line, end_line, excerpt FROM passages WHERE id = ?",
     )?;
     let mut hits = Vec::with_capacity(ids.len());
@@ -302,6 +363,50 @@ pub fn hybrid_search(vault: &Vault, query: &str, limit: u32) -> Result<Vec<Hit>>
         }
     }
     Ok(hits)
+}
+
+fn expand_links(db: &Connection, hits: &[Hit], limit: usize) -> Result<Vec<RelatedNote>> {
+    let mut statement = db.prepare(
+        "SELECT target_path AS related_path, source_path, line, raw, fragment,
+                0 AS incoming, rowid AS link_id
+         FROM links WHERE source_path = ?1 AND target_path IS NOT NULL
+         UNION ALL
+         SELECT source_path, source_path, line, raw, fragment, 1, rowid
+         FROM links WHERE target_path = ?1
+         ORDER BY incoming, related_path, line, link_id",
+    )?;
+    let mut seen_paths: HashSet<_> = hits.iter().map(|hit| hit.path.clone()).collect();
+    let mut expanded_seeds = HashSet::new();
+    let mut notes = Vec::new();
+    for (seed_hit, hit) in hits.iter().enumerate() {
+        if !expanded_seeds.insert(hit.path.as_str()) {
+            continue;
+        }
+        let mut rows = statement.query([&hit.path])?;
+        while let Some(row) = rows.next()? {
+            let path: String = row.get(0)?;
+            if !seen_paths.insert(path.clone()) {
+                continue;
+            }
+            notes.push(RelatedNote {
+                path,
+                seed_hit,
+                direction: if row.get(5)? {
+                    LinkDirection::Incoming
+                } else {
+                    LinkDirection::Outgoing
+                },
+                source_path: row.get(1)?,
+                line: row.get(2)?,
+                link: row.get(3)?,
+                fragment: row.get(4)?,
+            });
+            if notes.len() == limit {
+                return Ok(notes);
+            }
+        }
+    }
+    Ok(notes)
 }
 
 fn keyword_query(query: &str) -> Result<String> {
