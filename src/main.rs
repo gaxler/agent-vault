@@ -8,7 +8,9 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 
 use anyhow::Result;
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Parser, Subcommand};
+
+use crate::index::SearchMode;
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -42,6 +44,12 @@ enum Command {
         json: bool,
         #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..))]
         limit: u32,
+        /// Include notes one link away from the search hits
+        #[arg(long, value_parser = clap::value_parser!(u8).range(1..=1))]
+        expand_links: Option<u8>,
+        /// Maximum related notes to return across all hits (default: 10)
+        #[arg(long, requires = "expand_links", value_parser = clap::value_parser!(u32).range(1..))]
+        related_limit: Option<u32>,
     },
     /// Find wikilinks and embeds pointing to a note or fragment
     Backlinks {
@@ -49,12 +57,6 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-}
-
-#[derive(Clone, Copy, ValueEnum)]
-enum SearchMode {
-    Keyword,
-    Hybrid,
 }
 
 fn main() -> Result<()> {
@@ -88,20 +90,41 @@ fn main() -> Result<()> {
             json,
             limit,
             mode,
+            expand_links,
+            related_limit,
         } => {
-            let hits = match mode {
-                SearchMode::Keyword => index::search(&vault, &query, limit)?,
-                SearchMode::Hybrid => index::hybrid_search(&vault, &query, limit)?,
-            };
+            let related_limit = expand_links.map(|_| related_limit.unwrap_or(10));
+            let results = index::search(&vault, &query, limit, mode, related_limit)?;
             if json {
-                write_json(&mut output, &hits)?;
+                if results.related_notes.is_some() {
+                    write_json(&mut output, &results)?;
+                } else {
+                    write_json(&mut output, &results.hits)?;
+                }
             } else {
-                for hit in hits {
+                for hit in &results.hits {
                     writeln!(
                         output,
                         "{}:{}-{}\n{}\n",
                         hit.path, hit.start_line, hit.end_line, hit.excerpt
                     )?;
+                }
+                if let Some(notes) = results.related_notes.filter(|notes| !notes.is_empty()) {
+                    writeln!(output, "Related notes")?;
+                    for note in notes {
+                        let seed = &results.hits[note.seed_hit];
+                        writeln!(
+                            output,
+                            "{} ({} from {}:{}, link at {}:{} {})",
+                            note.path,
+                            note.direction.as_str(),
+                            seed.path,
+                            seed.start_line,
+                            note.source_path,
+                            note.line,
+                            note.link
+                        )?;
+                    }
                 }
             }
         }

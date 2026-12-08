@@ -98,6 +98,85 @@ fn searches_paragraphs_with_source_locations_and_refreshes_after_edit() {
 }
 
 #[test]
+fn expands_search_hits_to_distinct_related_notes_with_link_locations() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "Payments.md",
+        "# Billing\n\nretryseed\n\nretryseed why\n\n[[Decision#Policy]] [[Decision]] [[Payments]] [[Z Seed]] [[Missing]] ![[Runbook]]",
+    );
+    fixture.write("Decision.md", "# Policy\n\n[[Payments]] [[Two Away]]");
+    fixture.write("Runbook.md", "# Runner");
+    fixture.write("Incidents/Outage.md", "\n\n[[Payments#Billing]]");
+    fixture.write("Z Seed.md", "retryseed\n\n[[Decision]]");
+    fixture.write("Two Away.md", "# Follow-up");
+    fixture.success(&["index"]);
+
+    let hits = fixture.json(&["search", "retryseed", "--json"]);
+    let first_payment = hits
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|hit| hit["path"] == "Payments.md")
+        .unwrap();
+    assert_eq!(first_payment, 0);
+    assert_eq!(hits.as_array().unwrap().len(), 3);
+
+    let related = json!([
+        {
+            "path": "Decision.md",
+            "seed_hit": first_payment,
+            "direction": "outgoing",
+            "source_path": "Payments.md",
+            "line": 7,
+            "link": "[[Decision#Policy]]",
+            "fragment": "Policy"
+        },
+        {
+            "path": "Runbook.md",
+            "seed_hit": first_payment,
+            "direction": "outgoing",
+            "source_path": "Payments.md",
+            "line": 7,
+            "link": "![[Runbook]]",
+            "fragment": null
+        },
+        {
+            "path": "Incidents/Outage.md",
+            "seed_hit": first_payment,
+            "direction": "incoming",
+            "source_path": "Incidents/Outage.md",
+            "line": 3,
+            "link": "[[Payments#Billing]]",
+            "fragment": "Billing"
+        }
+    ]);
+    assert_eq!(
+        fixture.json(&["search", "retryseed", "--expand-links", "1", "--json"]),
+        json!({ "hits": hits, "related_notes": related })
+    );
+    assert_eq!(
+        fixture.json(&[
+            "search",
+            "retryseed",
+            "--expand-links",
+            "1",
+            "--related-limit",
+            "1",
+            "--json",
+        ]),
+        json!({ "hits": hits, "related_notes": [related[0]] })
+    );
+    assert_eq!(
+        fixture.json(&["search", "notfound", "--expand-links", "1", "--json"]),
+        json!({ "hits": [], "related_notes": [] })
+    );
+    let text = fixture.success(&["search", "retryseed", "--expand-links", "1"]);
+    assert!(String::from_utf8_lossy(&text).contains(
+        "Incidents/Outage.md (incoming from Payments.md:3, link at Incidents/Outage.md:3 [[Payments#Billing]])"
+    ));
+}
+
+#[test]
 fn resolves_wikilinks_and_embeds_with_fragments() {
     let fixture = Fixture::new();
     fixture.write("A/Plan.md", "# Retries\n\nDecide later. ^decision");
@@ -367,7 +446,7 @@ fn upgrades_version_two_without_reparsing_unchanged_notes() {
 #[ignore = "downloads and runs the BGE model"]
 fn hybrid_search_with_bge() {
     let fixture = Fixture::new();
-    let billing = "# Operations\n## Billing\n\nAutomatic retries were disabled after some customers were charged twice.\n\nTrack the receipt number before escalating.";
+    let billing = "# Operations\n## Billing\n\nAutomatic retries were disabled after some customers were charged twice.\n\nTrack the receipt number before escalating.\n\n## [[Queues]]";
     fixture.write("Payments.md", billing);
     fixture.write(
         "Queues.md",
@@ -399,6 +478,32 @@ fn hybrid_search_with_bge() {
             "end_line": 4,
             "excerpt": "Automatic retries were disabled after some customers were charged twice."
         }])
+    );
+    let expanded = fixture.json(&[
+        "search",
+        paraphrase,
+        "--mode",
+        "hybrid",
+        "--json",
+        "--limit",
+        "1",
+        "--expand-links",
+        "1",
+    ]);
+    assert_eq!(
+        expanded,
+        json!({
+            "hits": hits,
+            "related_notes": [{
+                "path": "Queues.md",
+                "seed_hit": 0,
+                "direction": "outgoing",
+                "source_path": "Payments.md",
+                "line": 8,
+                "link": "[[Queues]]",
+                "fragment": null
+            }]
+        })
     );
     let exact = fixture.json(&[
         "search",
