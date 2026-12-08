@@ -2,6 +2,7 @@ mod index;
 mod markdown;
 mod model;
 mod semantic;
+mod swarm;
 mod vault;
 
 use std::io::{self, Write};
@@ -29,6 +30,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Coordinate agents through tasks and a durable mailbox
+    Swarm(swarm::Swarm),
     /// Build or refresh the local vault index
     Index {
         /// Enable local semantic indexing for this vault
@@ -65,6 +68,7 @@ fn main() -> Result<()> {
     let mut output = io::stdout().lock();
 
     match cli.command {
+        Command::Swarm(swarm) => swarm.run(&vault, &mut output)?,
         Command::Index { embeddings } => {
             let stats = index::refresh(&vault, embeddings)?;
             writeln!(

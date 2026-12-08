@@ -91,7 +91,7 @@ pub fn parse(markdown: &str) -> ParsedNote<'_> {
     note
 }
 
-fn body_offset(markdown: &str) -> usize {
+pub(crate) fn body_offset(markdown: &str) -> usize {
     let start = usize::from(markdown.starts_with('\u{feff}')) * '\u{feff}'.len_utf8();
     let mut lines = markdown[start..].split_inclusive('\n');
     let Some(first) = lines.next() else {
