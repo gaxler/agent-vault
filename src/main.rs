@@ -64,12 +64,13 @@ enum Command {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    let vault = vault::Vault::open(&cli.vault, cli.db)?;
+    let open_vault = || vault::Vault::open(&cli.vault, cli.db);
     let mut output = io::stdout().lock();
 
     match cli.command {
-        Command::Swarm(swarm) => swarm.run(&vault, &mut output)?,
+        Command::Swarm(swarm) => swarm.run(open_vault, &mut output)?,
         Command::Index { embeddings } => {
+            let vault = open_vault()?;
             let stats = index::refresh(&vault, embeddings)?;
             writeln!(
                 output,
@@ -97,6 +98,7 @@ fn main() -> Result<()> {
             expand_links,
             related_limit,
         } => {
+            let vault = open_vault()?;
             let related_limit = expand_links.map(|_| related_limit.unwrap_or(10));
             let results = index::search(&vault, &query, limit, mode, related_limit)?;
             if json {
@@ -133,6 +135,7 @@ fn main() -> Result<()> {
             }
         }
         Command::Backlinks { target, json } => {
+            let vault = open_vault()?;
             let links = index::backlinks(&vault, &target)?;
             if json {
                 write_json(&mut output, &links)?;

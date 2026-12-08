@@ -2,10 +2,11 @@ mod queue;
 mod state;
 mod tasks;
 
+use std::fs;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use chrono::NaiveDate;
 use clap::{Args, Subcommand};
 use serde_json::{Value, json};
@@ -28,6 +29,12 @@ pub struct Swarm {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Print the swarm workflow as Markdown
+    Guide {
+        /// Print a custom Markdown guide from this file
+        #[arg(long)]
+        file: Option<PathBuf>,
+    },
     /// Coordinate work on Markdown tasks tagged #swarm
     Task {
         #[command(subcommand)]
@@ -118,13 +125,32 @@ struct Owner {
 }
 
 impl Swarm {
-    pub fn run(self, vault: &Vault, output: &mut impl Write) -> Result<()> {
-        let mut db = state::open(vault, self.state_db)?;
+    pub fn run(
+        self,
+        open_vault: impl FnOnce() -> Result<Vault>,
+        output: &mut impl Write,
+    ) -> Result<()> {
+        let open_state = || {
+            let vault = open_vault()?;
+            let db = state::open(&vault, self.state_db)?;
+            Ok::<_, anyhow::Error>((vault, db))
+        };
         let result = match self.command {
+            Command::Guide { file } => {
+                if let Some(path) = file {
+                    let guide = fs::read_to_string(&path)
+                        .with_context(|| format!("reading swarm guide {}", path.display()))?;
+                    output.write_all(guide.as_bytes())?;
+                } else {
+                    output.write_all(include_bytes!("../../docs/swarm-guide.md"))?;
+                }
+                return Ok(());
+            }
             Command::Task { command } => {
-                let settings = Settings::load(vault, self.task_format)?;
+                let (vault, mut db) = open_state()?;
+                let settings = Settings::load(&vault, self.task_format)?;
                 let tx = state::transaction(&mut db)?;
-                let queue = Queue::refresh(vault, &settings, &tx)?;
+                let queue = Queue::refresh(&vault, &settings, &tx)?;
                 // Keep observations from Obsidian even when a worker's action is refused.
                 tx.execute_batch("SAVEPOINT task_action")?;
                 let result = command.run(&queue);
@@ -142,6 +168,7 @@ impl Swarm {
                 stdin,
                 body,
             } => {
+                let (_, mut db) = open_state()?;
                 if let Some(task) = &task {
                     ensure!(tasks::valid_id(task), "invalid task ID");
                 }
@@ -163,7 +190,10 @@ impl Swarm {
                 after,
                 limit,
                 wait_seconds,
-            } => serde_json::to_value(state::inbox(&db, &agent, after, limit, wait_seconds)?)?,
+            } => {
+                let (_, db) = open_state()?;
+                serde_json::to_value(state::inbox(&db, &agent, after, limit, wait_seconds)?)?
+            }
         };
         crate::write_json(output, &result)
     }
