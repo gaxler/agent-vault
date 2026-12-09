@@ -4,7 +4,7 @@ Help the user find decisions, answer questions from their notes, and keep their 
 
 ## Find and verify information
 
-Use the installed `obsidian-cli`. Set `VAULT` to the selected vault path in the examples below. Store the index in this workspace and refresh it before searching saved notes.
+Use the installed `obsidian-cli`. In Codex Cloud, the setup script places the binary at `/workspace/.obsidian-cli/bin/obsidian-cli`. Set `VAULT` to the selected vault path in the examples below. Store the index in this workspace and refresh it before searching saved notes.
 
 ```sh
 obsidian-cli --vault "$VAULT" --db .obsidian-cli/index.sqlite3 index

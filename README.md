@@ -65,7 +65,22 @@ codex -C examples/knowledge-manager --add-dir "$OBSIDIAN_VAULT"
 
 The project instructions give Codex a workflow for answering questions with citations, summarizing projects, and maintaining notes when asked. The search index stays in the knowledge-manager workspace under `.obsidian-cli/`. Start with a prompt such as “Summarize the decisions about payment retries and link to the source notes.” [Knowledge manager instructions](examples/knowledge-manager/AGENTS.md)
 
-For a Codex Cloud session, give the environment access to a vault copy you choose. A vault on your laptop is available directly to local Codex.
+### Set up a reusable Codex Cloud environment
+
+In Codex, choose **Work in → Cloud → Select environment → Create environment** and attach this repository. Name the environment **Obsidian Knowledge Manager**. Run the setup script from the repository root during environment setup.
+
+```sh
+bash scripts/setup-codex-cloud.sh
+```
+
+The script uses Cargo or installs a minimal Rust toolchain when Cargo is unavailable. Linux source builds require a C compiler, `pkg-config`, and the OpenSSL development headers. The default binary path works from any directory in the cloud workspace.
+
+```sh
+/workspace/.obsidian-cli/bin/obsidian-cli --version
+/workspace/.obsidian-cli/bin/obsidian-cli swarm guide
+```
+
+Publish the environment once setup succeeds. For a knowledge-manager chat, give Codex the path of a vault directory available in that environment and ask it to follow `examples/knowledge-manager/AGENTS.md`. You can attach a separate private repository containing a vault copy you choose to use in Cloud.
 
 ## Swarm onboarding
 
