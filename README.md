@@ -48,6 +48,25 @@ To run the integration test that downloads and exercises the real model:
 cargo test --release --test vault hybrid_search_with_bge -- --ignored
 ```
 
+## Use Codex as a knowledge manager
+
+Install the CLI from a checkout of this repository.
+
+```sh
+cargo install --locked --path .
+```
+
+Open `examples/knowledge-manager` as a local Codex project and give the agent the absolute path to your Obsidian vault. In the Codex CLI, run this from the repository root with your actual vault path.
+
+```sh
+export OBSIDIAN_VAULT="$HOME/Notes"
+codex -C examples/knowledge-manager --add-dir "$OBSIDIAN_VAULT"
+```
+
+The project instructions give Codex a workflow for answering questions with citations, summarizing projects, and maintaining notes when asked. The search index stays in the knowledge-manager workspace under `.obsidian-cli/`. Start with a prompt such as “Summarize the decisions about payment retries and link to the source notes.” [Knowledge manager instructions](examples/knowledge-manager/AGENTS.md)
+
+For a Codex Cloud session, give the environment access to a vault copy you choose. A vault on your laptop is available directly to local Codex.
+
 ## Swarm onboarding
 
 Give each agent the vault path and tell it to run `obsidian-cli swarm guide`. The command prints Markdown to stdout and works before the agent has selected a vault.
