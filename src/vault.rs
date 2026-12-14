@@ -23,7 +23,7 @@ impl Vault {
             Some(path) => path,
             None => dirs::cache_dir()
                 .context("no cache directory available; specify --db")?
-                .join("obsidian-cli")
+                .join("agent-vault")
                 .join(format!("{identity}.sqlite3")),
         };
         let database = canonical_destination(&std::path::absolute(database)?)?;
@@ -43,7 +43,7 @@ impl Vault {
             .database
             .parent()
             .context("missing parent for index database")?
-            .join("obsidian-cli-models")
+            .join("agent-vault-models")
             .join(revision);
         let cache = canonical_destination(&cache)?;
         ensure!(

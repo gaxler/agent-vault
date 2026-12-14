@@ -492,7 +492,7 @@ fn application_id(connection: &Connection) -> Result<i32> {
 fn check_database(connection: &Connection, vault: &Vault) -> Result<i32> {
     ensure!(
         application_id(connection)? == APPLICATION_ID,
-        "database is not an obsidian-cli index"
+        "database is not an agent-vault index"
     );
     let version: i32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
     ensure!(
