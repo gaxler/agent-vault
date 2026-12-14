@@ -32,7 +32,7 @@ impl Fixture {
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_obsidian-cli"))
+        Command::new(env!("CARGO_BIN_EXE_agent-vault"))
             .arg("--vault")
             .arg(&self.vault)
             .arg("--db")
@@ -393,7 +393,7 @@ fn hybrid_search_requires_opt_in_and_handles_empty_vaults() {
             .db
             .parent()
             .unwrap()
-            .join("obsidian-cli-models")
+            .join("agent-vault-models")
             .exists()
     );
 
@@ -407,7 +407,7 @@ fn hybrid_search_requires_opt_in_and_handles_empty_vaults() {
             .db
             .parent()
             .unwrap()
-            .join("obsidian-cli-models")
+            .join("agent-vault-models")
             .exists()
     );
 }

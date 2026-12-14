@@ -1,4 +1,4 @@
-# obsidian-cli
+# agent-vault
 
 A Rust CLI that indexes the Markdown files in an Obsidian vault and returns keyword and semantic matches and backlinks with source locations. Obsidian and the CLI can point at the same vault.
 
@@ -12,7 +12,7 @@ cargo run -- --vault /path/to/vault search 'retry policy' --json
 cargo run -- --vault /path/to/vault backlinks 'Projects/Runner#Retries' --json
 ```
 
-The vault defaults to the current directory. The index lives in the OS user cache directory under `obsidian-cli`. Use `--db /path/outside/the/vault/index.sqlite3` to choose a different location. Run `index` after editing, moving, adding, or deleting a note. Each refresh scans and hashes the Markdown files, reparses new and edited notes, and removes entries for deleted notes in a single transaction. Adding, moving, or deleting a note also rechecks outgoing links with a matching target name. The first refresh upgrades indexes created by the previous version.
+The vault defaults to the current directory. The index lives in the OS user cache directory under `agent-vault`. Use `--db /path/outside/the/vault/index.sqlite3` to choose a different location. Run `index` after editing, moving, adding, or deleting a note. Each refresh scans and hashes the Markdown files, reparses new and edited notes, and removes entries for deleted notes in a single transaction. Adding, moving, or deleting a note also rechecks outgoing links with a matching target name. The first refresh upgrades indexes created by the previous version.
 
 - **Search** returns ranked Markdown paragraphs that contain all query terms. Each hit includes the vault-relative path, heading path, original excerpt, and inclusive 1-based line range. Use `--limit` to change the default of 20 results.
 - **Backlinks** returns the source note, 1-based line, raw wikilink or embed, and target path. Add `#Heading` or `#^block-id` to filter by the exact fragment. Use a vault-relative path to disambiguate duplicate filenames.
@@ -50,12 +50,12 @@ cargo test --release --test vault hybrid_search_with_bge -- --ignored
 
 ## Swarm onboarding
 
-Give each agent the vault path and tell it to run `obsidian-cli swarm guide`. The command prints Markdown to stdout and works before the agent has selected a vault.
+Give each agent the vault path and tell it to run `agent-vault swarm guide`. The command prints Markdown to stdout and works before the agent has selected a vault.
 
 Edit the bundled guide in [`docs/swarm-guide.md`](docs/swarm-guide.md). Try changes with an existing binary by passing the edited file.
 
 ```sh
-obsidian-cli swarm guide --file docs/swarm-guide.md
+agent-vault swarm guide --file docs/swarm-guide.md
 ```
 
 ## Swarm tasks in Obsidian
@@ -77,10 +77,10 @@ sort by due
 The CLI uses the Tasks plugin's selected emoji or Dataview format and completion-date setting. In Dataview format, the example uses `[priority:: high] [due:: 2026-12-15] [id:: swarm-retry-01]`. The `--task-format` flag overrides format detection. Keep any tag your Tasks global filter requires. The CLI reports missing or duplicate IDs in `task list` so you can fix them in the source note.
 
 ```sh
-obsidian-cli --vault ~/Notes swarm task list
-obsidian-cli --vault ~/Notes swarm task add Work.md 'Check [[Incident Report]]' --priority high
-obsidian-cli --vault ~/Notes swarm task claim swarm-retry-01 --agent reviewer
-obsidian-cli --vault ~/Notes swarm task done swarm-retry-01 --agent reviewer --token "$CLAIM_TOKEN"
+agent-vault --vault ~/Notes swarm task list
+agent-vault --vault ~/Notes swarm task add Work.md 'Check [[Incident Report]]' --priority high
+agent-vault --vault ~/Notes swarm task claim swarm-retry-01 --agent reviewer
+agent-vault --vault ~/Notes swarm task done swarm-retry-01 --agent reviewer --token "$CLAIM_TOKEN"
 ```
 
 Swarm task and message commands print JSON. Save the token returned by `task claim` and pass it to `task renew`, `task release`, or `task done`. A claim lasts five minutes by default. Use `--lease-seconds` to adjust the duration. Omitting the task ID from `task claim` selects the next available task by priority, due date, and source location, or returns `null` when none are available.
@@ -90,11 +90,11 @@ Task commands refresh directly from Markdown. Completing a task in a Tasks query
 ## Swarm messages
 
 ```sh
-obsidian-cli --vault ~/Notes swarm send --from planner --to reviewer --task swarm-retry-01 'Check the incident report'
-obsidian-cli --vault ~/Notes swarm inbox --agent reviewer --after 0 --wait-seconds 30
-obsidian-cli --vault ~/Notes swarm send --from reviewer --reply-to 1 'Found the decision in [[Payment Incident#Outcome]]'
+agent-vault --vault ~/Notes swarm send --from planner --to reviewer --task swarm-retry-01 'Check the incident report'
+agent-vault --vault ~/Notes swarm inbox --agent reviewer --after 0 --wait-seconds 30
+agent-vault --vault ~/Notes swarm send --from reviewer --reply-to 1 'Found the decision in [[Payment Incident#Outcome]]'
 ```
 
 Omit `--to` to broadcast. Use `--stdin` for a multiline message. Inbox results include `next_cursor`, which you can pass back as `--after` to resume reading. Direct replies inherit the recipient and task context from the original message.
 
-Workers on the same machine share one durable SQLite database per vault. The default location is `obsidian-cli/swarm` under the OS user data directory, outside the vault and the rebuildable search cache. If you set `--state-db`, use the same path for every worker in the queue.
+Workers on the same machine share one durable SQLite database per vault. The default location is `agent-vault/swarm` under the OS user data directory, outside the vault and the rebuildable search cache. If you set `--state-db`, use the same path for every worker in the queue.

@@ -1,5 +1,5 @@
 [package]
-name = "obsidian-cli"
+name = "agent-vault"
 version = "0.1.0"
 edition = "2024"
 description = "Index, search, and coordinate work in Obsidian vaults"

@@ -29,7 +29,7 @@ impl Fixture {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_obsidian-cli"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_agent-vault"));
         command
             .arg("--vault")
             .arg(&self.vault)
@@ -355,7 +355,7 @@ fn guide_prints_the_bundled_markdown_without_opening_vault_or_state() {
     let temp = tempfile::tempdir().unwrap();
     let vault = temp.path().join("missing-vault");
     let state = temp.path().join("state/swarm.sqlite3");
-    let output = Command::new(env!("CARGO_BIN_EXE_obsidian-cli"))
+    let output = Command::new(env!("CARGO_BIN_EXE_agent-vault"))
         .current_dir(temp.path())
         .arg("--vault")
         .arg(&vault)
@@ -383,7 +383,7 @@ fn guide_prints_the_current_override_file() {
         "# Revised version\n\nTry a shorter brief.\n",
     ] {
         fs::write(&file, markdown).unwrap();
-        let output = Command::new(env!("CARGO_BIN_EXE_obsidian-cli"))
+        let output = Command::new(env!("CARGO_BIN_EXE_agent-vault"))
             .current_dir(temp.path())
             .args(["swarm", "guide", "--file", "experiment guide.md"])
             .output()

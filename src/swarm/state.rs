@@ -33,7 +33,7 @@ pub fn open(vault: &Vault, path: Option<PathBuf>) -> Result<Connection> {
         Some(path) => path,
         None => dirs::data_local_dir()
             .context("no local data directory available; specify --state-db")?
-            .join("obsidian-cli")
+            .join("agent-vault")
             .join("swarm")
             .join(format!("{}.sqlite3", vault.identity)),
     };
@@ -71,7 +71,7 @@ fn open_database(path: &Path, identity: &str) -> Result<Connection> {
     }
     ensure!(
         application_id(&db)? == APPLICATION_ID,
-        "database is not obsidian-cli swarm state"
+        "database is not agent-vault swarm state"
     );
     let version: i32 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
     ensure!(
