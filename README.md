@@ -48,6 +48,40 @@ To run the integration test that downloads and exercises the real model:
 cargo test --release --test vault hybrid_search_with_bge -- --ignored
 ```
 
+## Use Codex as a knowledge manager
+
+Install the CLI from a checkout of this repository.
+
+```sh
+cargo install --locked --path .
+```
+
+Open `examples/knowledge-manager` as a local Codex project and give the agent the absolute path to your Obsidian vault. In the Codex CLI, run this from the repository root with your actual vault path.
+
+```sh
+export OBSIDIAN_VAULT="$HOME/Notes"
+codex -C examples/knowledge-manager --add-dir "$OBSIDIAN_VAULT"
+```
+
+The project instructions give Codex a workflow for answering questions with citations, summarizing projects, and maintaining notes when asked. The search index stays in the knowledge-manager workspace under `.obsidian-cli/`. Start with a prompt such as “Summarize the decisions about payment retries and link to the source notes.” [Knowledge manager instructions](examples/knowledge-manager/AGENTS.md)
+
+### Set up a reusable Codex Cloud environment
+
+In Codex, choose **Work in → Cloud → Select environment → Create environment** and attach this repository. Name the environment **Obsidian Knowledge Manager**. Run the setup script from the repository root during environment setup.
+
+```sh
+bash scripts/setup-codex-cloud.sh
+```
+
+The script uses Cargo or installs a minimal Rust toolchain when Cargo is unavailable. Linux source builds require a C compiler, `pkg-config`, and the OpenSSL development headers. The default binary path works from any directory in the cloud workspace.
+
+```sh
+/workspace/.obsidian-cli/bin/obsidian-cli --version
+/workspace/.obsidian-cli/bin/obsidian-cli swarm guide
+```
+
+Publish the environment once setup succeeds. For a knowledge-manager chat, give Codex the path of a vault directory available in that environment and ask it to follow `examples/knowledge-manager/AGENTS.md`. You can attach a separate private repository containing a vault copy you choose to use in Cloud.
+
 ## Swarm onboarding
 
 Give each agent the vault path and tell it to run `agent-vault swarm guide`. The command prints Markdown to stdout and works before the agent has selected a vault.
